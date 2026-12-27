@@ -17,6 +17,12 @@
   status = 404
   force = true
 
+[[redirects]]
+  from = "/preview.py"
+  to = "/404"
+  status = 404
+  force = true
+
 # Trailers hosted with the site: let browsers cache them for a week
 [[headers]]
   for = "/media/*"

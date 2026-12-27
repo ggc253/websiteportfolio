@@ -20,6 +20,33 @@ function validSections() {
   return sinkholeVisible() ? base.concat('sinkhole') : base;
 }
 
+// ---- ADDRESSES ----
+// Every page has a real address (ggcooper.com/sinkhole). build.py writes a small
+// HTML file for each, with its own link preview; keep this list in step with PAGES there.
+// Old #sinkhole-style links still work and are tidied into the new address.
+const SLUGS = { creeker: 'creeker-day', spring: '2047' };
+const pathFor = (section) => '/' + (section === 'home' ? '' : (SLUGS[section] || section));
+
+function sectionFrom(url) {
+  const known = validSections();
+  const hash = url.hash.slice(1);
+  if (known.includes(hash)) return hash;
+  const slug = url.pathname.replace(/^\/+|\/+$/g, '').replace(/(^|\/)index\.html$/, '').replace(/\.html$/, '');
+  return known.find((k) => pathFor(k) === '/' + slug) || (known.includes(slug) ? slug : null);
+}
+
+// "#director" (as written in the content files) → "/director"; anything else is left alone
+function pageHref(href) {
+  const key = String(href || '').replace(/^#/, '');
+  return String(href).startsWith('#') && validSections().includes(key) ? pathFor(key) : href;
+}
+
+function navigate(section) {
+  if (section === currentSection && !fading) return;
+  history.pushState(null, '', pathFor(section) + location.search);
+  route();
+}
+
 // ---- INIT ----
 
 async function init() {
@@ -33,20 +60,20 @@ async function init() {
 
   document.querySelector('.nav-link-feature').hidden = true;   // reached through the portal in the grid
 
-  document.getElementById('modal-backdrop').addEventListener('click', closeModal);
-  document.getElementById('modal-close').addEventListener('click', closeModal);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+  document.getElementById('modal-backdrop').addEventListener('click', closePlayer);
+  document.getElementById('modal-close').addEventListener('click', closePlayer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePlayer(); });
 
   const main = document.getElementById('main');
   main.addEventListener('click', (e) => {
     const card = e.target.closest('[data-key]');
-    if (card) openVideo(cardRegistry[+card.dataset.key]);
+    if (card) openVideo(cardRegistry[+card.dataset.key], card);
   });
   main.addEventListener('keydown', (e) => {
     const card = e.target.closest('[data-key]');
     if (card && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
-      openVideo(cardRegistry[+card.dataset.key]);
+      openVideo(cardRegistry[+card.dataset.key], card);
     }
   });
 
@@ -60,7 +87,19 @@ async function init() {
   initTicker();
 
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
-  window.addEventListener('hashchange', route);
+  // Links between pages change the address without reloading
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target) return;
+    const url = new URL(a.href);
+    const section = url.origin === location.origin && sectionFrom(url);
+    if (!section) return;
+    e.preventDefault();
+    navigate(section);
+  });
+  // Back closes an open film first; otherwise it moves between pages
+  window.addEventListener('popstate', () => { if (playerOpen) shutPlayer(); route(); });
+  history.replaceState(null, '', location.href);
   route();
 }
 
@@ -70,10 +109,10 @@ let currentSection = null;
 let fading = false;
 
 function route() {
-  const hash = window.location.hash.slice(1);
-  const section = validSections().includes(hash) ? hash : 'home';
-
-  if (hash !== section) history.replaceState(null, '', location.search + '#' + section);
+  const section = sectionFrom(location) || 'home';
+  const path = pathFor(section);
+  if (location.pathname !== path || location.hash) history.replaceState(history.state, '', path + location.search);
+  if (section === currentSection) return;
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const first = currentSection === null;
@@ -119,8 +158,7 @@ function fadeThrough(inMs, outMs, swap, tone) {
     setTimeout(() => {
       fading = false;
       // If the address changed mid-fade, catch up
-      const h = location.hash.slice(1);
-      if (h && h !== currentSection) route();
+      route();
     }, outMs);
   }, inMs + 150);
 }
@@ -142,8 +180,7 @@ function sinkInto(swap) {
     requestAnimationFrame(() => requestAnimationFrame(() => veil.classList.remove('on')));
     setTimeout(() => {
       fading = false;
-      const h = location.hash.slice(1);
-      if (h && h !== currentSection) route();
+      route();
     }, 2400);
   }, 1750);
 }
@@ -160,21 +197,23 @@ function weaveInto(swap) {
     document.body.classList.remove('weaving');
     setTimeout(() => {
       fading = false;
-      const h = location.hash.slice(1);
-      if (h && h !== currentSection) route();
+      route();
     }, 1600);
   }, 1500);
 }
 
 function showSection(section) {
   currentSection = section;
+  document.getElementById('spotlight-content').innerHTML = '';   // stops a film left playing there
+  window.dispatchEvent(new Event('pagechange'));
+  document.body.classList.toggle('home-mode', section === 'home');
   document.body.classList.toggle('sink-mode', section === 'sinkhole');
   document.body.classList.toggle('creeker-mode', section === 'creeker');
   document.body.classList.toggle('about-mode', section === 'about');
   const spotlight = !!(siteData && siteData.spotlights && siteData.spotlights[section]);
   document.body.classList.toggle('spotlight-mode', spotlight);
 
-  const noTicker = ['about', 'sinkhole', 'spring', 'creeker'].includes(section) || spotlight;
+  const noTicker = section !== 'home';
   document.body.classList.toggle('spring-mode', section === 'spring');
   document.getElementById('ticker').classList.toggle('hidden', noTicker);
   document.getElementById('main').classList.toggle('no-ticker', noTicker);
@@ -228,6 +267,15 @@ function metaLine(v) {
   return s;
 }
 
+// Each category is cut differently: one film after another at changing widths.
+// l/r = which side it sits on, the number = how many of 12 columns it fills.
+// Past the end of a list, the pattern repeats.
+const CUTS = {
+  'narrative-grid':   ['l10', 'r8', 'l7'],
+  'commercial-grid':  ['r10', 'l8'],
+  'documentary-grid': ['l12', 'l7', 'r5', 'r9', 'l10'],
+};
+
 function renderVideoGrid(containerId, videos) {
   const container = document.getElementById(containerId);
   if (!container) return;
@@ -238,9 +286,12 @@ function renderVideoGrid(containerId, videos) {
   }
 
   // Sinkhole sits quietly at the end of Narrative, the same size as everything else
-  const portal = containerId === 'narrative-grid' ? sinkholePortal('sk-tile') : '';
+  const cuts = CUTS[containerId];
+  const cut = (i) => (cuts ? `cut-${cuts[i % cuts.length]}` : '');
+  container.classList.toggle('cut', !!cuts);
+  const portal = containerId === 'narrative-grid' ? sinkholePortal(`sk-tile ${cut(videos.length)}`) : '';
 
-  container.innerHTML = videos.map((v) => {
+  container.innerHTML = videos.map((v, i) => {
     const key = cardRegistry.push(v) - 1;
     const thumb = getThumb(v);
     const ytId = (thumb.includes('img.youtube.com') && v.youtube_id) ? esc(v.youtube_id) : '';
@@ -253,7 +304,7 @@ function renderVideoGrid(containerId, videos) {
       : '';
 
     return `
-      <div class="video-item">
+      <div class="video-item ${cut(i)}">
         <div class="video-card" data-key="${key}" role="button" tabindex="0"
              aria-label="Play ${escHtml(v.title)}">
           ${thumbHtml}
@@ -278,15 +329,40 @@ function renderCategory(key) {
   sec.querySelector('.cat-head').innerHTML = `
     <h1 class="section-title cat-title">${escHtml(label)}</h1>
     <nav class="cat-switch" aria-label="Categories">
-      ${CATS.map(([k, l]) => `<a href="#${k}"${k === key ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}
+      ${CATS.map(([k, l]) => `<a href="${pathFor(k)}"${k === key ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}
     </nav>`;
   renderVideoGrid(key + '-grid', siteData[key] || []);
+  const email = (siteData.about || {}).email;
+  let foot = sec.querySelector('.work-foot');
+  if (!foot) { foot = document.createElement('p'); foot.className = 'work-foot'; sec.appendChild(foot); }
+  foot.innerHTML = email ? `<a href="mailto:${escHtml(email)}">${escHtml(email)}</a>` : '';
   if (pendingGlide) glideInto(sec, pendingGlide);
   pendingGlide = null;
 }
 
+// Graham's rings swell past the viewer, from wherever they had turned to
+function openRings() {
+  const img = document.querySelector('.home-rings.loaded');
+  if (!img) return null;
+  const stage = img.offsetParent.getBoundingClientRect();
+  const cx = stage.left + stage.width / 2, cy = stage.top + stage.height / 2;
+  const turned = getComputedStyle(img).transform;                // centring + current rotation
+  const ghost = img.cloneNode();
+  ghost.className = 'rings-ghost';
+  ghost.style.cssText = `left:${cx}px;top:${cy}px;width:${img.offsetWidth}px;height:${img.offsetHeight}px;`;
+  document.body.appendChild(ghost);
+  img.style.visibility = 'hidden';
+  ghost.animate([
+    { transform: `${turned} scale(1)`, opacity: 0.09 },
+    { opacity: 0.08, offset: 0.4 },
+    { transform: `${turned} scale(3.6)`, opacity: 0 },
+  ], { duration: 950, easing: 'cubic-bezier(0.5, 0, 0.4, 1)', fill: 'forwards' })
+    .finished.finally(() => { ghost.remove(); img.style.visibility = ''; });
+  return { x: cx, y: cy };
+}
+
 // The clicked word travels from the homepage to the top-left and grows into the
-// page title; the switcher and films fade up beneath it. About 0.85s in all.
+// page title, while the films open up through the rings like an iris. About 0.95s in all.
 function glideInto(sec, g) {
   const title = sec.querySelector('.cat-title');
   sec.classList.add('arriving');
@@ -303,7 +379,15 @@ function glideInto(sec, g) {
       { transform: `translate(${g.rect.left - b.left}px, ${g.rect.top - b.top}px) scale(${scale})` },
       { transform: 'none' },
     ], { duration: 700, easing: 'cubic-bezier(0.65, 0, 0.25, 1)', fill: 'forwards' });
-    setTimeout(() => sec.classList.remove('arriving'), 330);
+    const grid = sec.querySelector('.video-grid');
+    if (g.iris) {
+      const r = grid.getBoundingClientRect();
+      grid.style.setProperty('--iris-x', `${g.iris.x - r.left}px`);
+      grid.style.setProperty('--iris-y', `${g.iris.y - r.top}px`);
+      grid.classList.add('iris');
+      setTimeout(() => grid.classList.remove('iris'), 850);
+    }
+    setTimeout(() => sec.classList.remove('arriving'), g.iris ? 60 : 330);
     setTimeout(() => { title.style.visibility = ''; ghost.remove(); }, 710);
   });
 }
@@ -316,7 +400,7 @@ function renderHome() {
   const el = document.getElementById('home-words');
   if (!el) return;
   const cats = CATS.filter(([k]) => (siteData[k] || []).length);
-  el.innerHTML = cats.map(([k, l]) => `<a href="#${k}" data-cat="${k}">${l}</a>`).join('');
+  el.innerHTML = cats.map(([k, l]) => `<a href="${pathFor(k)}" data-cat="${k}">${l}</a>`).join('');
   const feat = document.getElementById('home-feature');
   if (feat) {
     feat.hidden = !sinkholeVisible();
@@ -337,6 +421,7 @@ function renderHome() {
     if (el.classList.contains('leaving')) return;
     el.classList.add('leaving');
     a.classList.add('chosen');
+    const iris = openRings();
     // Lift the word out of the page so it survives the page change
     const rect = a.getBoundingClientRect();
     const fontSize = parseFloat(getComputedStyle(a).fontSize);
@@ -345,8 +430,8 @@ function renderHome() {
     word.style.cssText = `left:${rect.left}px;top:${rect.top}px;font-size:${fontSize}px;`;
     document.body.appendChild(word);
     setTimeout(() => {
-      pendingGlide = { word, rect, fontSize };
-      location.hash = a.dataset.cat;
+      pendingGlide = { word, rect, fontSize, iris };
+      navigate(a.dataset.cat);
     }, 160);
   }));
 
@@ -463,7 +548,7 @@ function sinkholePortal(extraClass = '') {
     ? `<div class="sk-title-wrap portal-title" style="--title-img:url('${esc(s.title_image)}')"><img class="sk-title-img" src="${escHtml(s.title_image)}" alt="${escHtml(s.title || 'Sinkhole')}"></div>`
     : `<div class="portal-title-text">${escHtml(s.title || 'Sinkhole')}</div>`;
   return `
-    <a class="sk-portal ${extraClass}" href="#sinkhole" aria-label="${escHtml(s.title || 'Sinkhole')}, feature film">
+    <a class="sk-portal ${extraClass}" href="${pathFor('sinkhole')}" aria-label="${escHtml(s.title || 'Sinkhole')}, feature film">
       <canvas class="portal-rings" aria-hidden="true"></canvas>
       <div class="portal-inner">
         ${title}
@@ -578,9 +663,13 @@ function initCursorLabel() {
   label.el = document.getElementById('cursor-label');
   const main = document.getElementById('main');
 
-  main.addEventListener('mouseover', (e) => {
+  // mousemove, not mouseover: a film that arrives under a resting cursor stays unlabelled
+  main.addEventListener('mousemove', (e) => {
     const card = e.target.closest('.video-card[data-key]');
     if (!card || currentSection === 'spring') return;      // the 2047 trailers speak for themselves
+    if (label.on && label.card === card) return;
+    label.card = card;
+    label.tx = e.clientX; label.ty = e.clientY;
     const v = cardRegistry[+card.dataset.key];
     const clt = document.getElementById('cl-title');
     clt.textContent = v.title || '';
@@ -706,7 +795,7 @@ function renderHolidayNote() {
   const el = document.getElementById('holiday-note');
   if (!el) return;
   const c = creekerDay();
-  const link = '<a href="#creeker">Creeker Day</a>';
+  const link = `<a href="${pathFor('creeker')}">Creeker Day</a>`;
   const days = `${c.days.toLocaleString()} ${c.days === 1 ? 'day' : 'days'}`;
   // A full sentence on wide screens; two short lines in the corner on phones
   el.innerHTML = c.today
@@ -948,8 +1037,8 @@ function renderSpotlight(sp) {
     </div>
     ${desc ? `<p class="spot-desc">${escHtml(desc)}</p>` : ''}
     <nav class="spot-links">
-      <a href="#about">About</a>
-      ${more ? `<a href="#${sp.more}">More ${more.toLowerCase()} work</a>` : ''}
+      <a href="${pathFor('about')}">About</a>
+      ${more ? `<a href="${pathFor(sp.more)}">More ${more.toLowerCase()} work</a>` : ''}
     </nav>`;
   const frame = el.querySelector('.spot-frame');
   const play = () => {
@@ -1030,16 +1119,12 @@ function renderAbout(about) {
   const container = document.getElementById('about-content');
   if (!container) return;
 
-  // [words](#page) -> link
-  const linkify = (t) => escHtml(t).replace(/\[([^\]]+)\]\((#[a-z-]+|https?:[^)\s]+)\)/g,
-    (_, words, href) => `<a href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${words}</a>`);
-
   const sk = siteData.sinkhole || {};
   const bio = String(about.bio || '').split(/\n\s*\n/).map((p) => p.replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean)
     .map((p) => {
       let html = escHtml(p);
       // Sinkhole in the bio links to its page
-      if (sinkholeVisible() && sk.title) html = html.replace(escHtml(sk.title), `<a href="#sinkhole">${escHtml(sk.title)}</a>`);
+      if (sinkholeVisible() && sk.title) html = html.replace(escHtml(sk.title), `<a href="${pathFor('sinkhole')}">${escHtml(sk.title)}</a>`);
       return `<p>${html}</p>`;
     }).join('');
 
@@ -1066,7 +1151,7 @@ function renderAbout(about) {
     ${facets.length ? `
     <nav class="facets" aria-label="Facets">
       ${facets.map((f) => `
-        <a class="facet" href="${escHtml(f.href || '#')}"${/^https?:/.test(f.href) ? ' target="_blank" rel="noopener"' : ''}>
+        <a class="facet" href="${escHtml(pageHref(f.href) || '/')}"${/^https?:/.test(f.href) ? ' target="_blank" rel="noopener"' : ''}>
           <span class="facet-name" aria-label="${escHtml(f.name)}">${f.name.split('').map((ch, i) =>
             `<span style="--i:${i}" aria-hidden="true">${ch === ' ' ? '&nbsp;' : escHtml(ch)}</span>`).join('')}</span>
         </a>`).join('')}
@@ -1074,37 +1159,144 @@ function renderAbout(about) {
 
 }
 
-// ---- VIDEO MODAL ----
+// ---- PLAYER ----
+// The still lifts out of the page and grows into the player; the film starts
+// underneath and the still dissolves once it's actually playing. Closing puts
+// it back. The open film is a step in the browser's history, so Back closes it.
 
-function openVideo(v) {
-  if (!v) return;
+let playerOpen = false;
+let playerCard = null;     // the frame the film came out of
+let playerStill = '';
+let playerRun = 0;         // guards timers and listeners left over from an earlier film
+let flight = null;
+
+const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Move a copy of the still from one rectangle to another
+function flyStill(from, to, ms, done) {
+  if (flight) flight.remove();
+  const el = flight = document.createElement('img');
+  el.className = 'player-flight';
+  el.alt = '';
+  el.src = playerStill;
+  document.body.appendChild(el);
+  const at = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  el.animate([at(from), at(to)], { duration: ms, easing: 'cubic-bezier(0.6, 0, 0.2, 1)', fill: 'forwards' });
+  setTimeout(() => { if (flight === el) { flight = null; done(); } el.remove(); }, ms);
+}
+
+function openVideo(v, card) {
+  if (!v || playerOpen) return;
   let embedUrl = '';
   if (v.youtube_id) {
-    embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.youtube_id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
+    embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.youtube_id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
   } else if (v.vimeo_id) {
     embedUrl = `https://player.vimeo.com/video/${encodeURIComponent(v.vimeo_id)}?autoplay=1&title=0&byline=0&portrait=0`;
   }
   if (!embedUrl && !v.video) return;
 
+  const run = ++playerRun;
+  const modal = document.getElementById('video-modal');
+  const stage = document.getElementById('modal-video');
+  const img = card && card.querySelector('.video-thumb');
+  playerOpen = true;
+  playerCard = card || null;
+  playerStill = img && img.naturalWidth ? img.currentSrc : '';
+  history.pushState({ player: true }, '', location.href);
+
+  modal.classList.toggle('vertical', !!v.vertical);   // Shorts play tall
+  modal.setAttribute('aria-label', v.title || 'Film');
   // A file hosted with the site plays in the browser's own player; otherwise YouTube/Vimeo
-  document.getElementById('modal-video').innerHTML = v.video
-    ? `<video src="${escHtml(v.video)}" controls autoplay playsinline preload="auto"
-              ${v.thumbnail ? `poster="${escHtml(v.thumbnail)}"` : ''} title="${escHtml(v.title)}"></video>`
-    : `<iframe src="${embedUrl}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen
-            title="${escHtml(v.title)}"></iframe>`;
+  stage.innerHTML = (v.video
+    ? `<video src="${escHtml(v.video)}" controls autoplay playsinline preload="auto" title="${escHtml(v.title)}"></video>`
+    : `<iframe src="${escHtml(embedUrl)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen
+            title="${escHtml(v.title)}"></iframe>`)
+    + (playerStill ? `<img class="player-still" src="${escHtml(playerStill)}" alt="">` : '');
 
   hideCursorLabel();
-  document.getElementById('video-modal').classList.toggle('vertical', !!v.vertical);   // Shorts play tall
-  document.getElementById('video-modal').classList.add('open');
+  modal.classList.add('open');
   document.body.classList.add('modal-open');
   document.body.style.overflow = 'hidden';
+  document.getElementById('modal-close').focus({ preventScroll: true });
+
+  // The still dissolves when the film is running. If the browser won't let it start by
+  // itself (Safari often won't, with sound), the still steps aside for YouTube's play button.
+  const still = stage.querySelector('.player-still');
+  const reveal = () => { if (run === playerRun && still) still.classList.add('gone'); };
+  const media = stage.firstElementChild;
+  // Out of patience — unless it's buffering, in which case the film is on its way
+  let state = null;
+  const opened = Date.now();
+  const giveUp = () => {
+    if (run !== playerRun) return;
+    if (state === 3 && Date.now() - opened < 12000) setTimeout(giveUp, 400);
+    else reveal();
+  };
+  if (v.video) {
+    media.addEventListener('playing', reveal, { once: true });
+    media.addEventListener('error', reveal, { once: true });
+  } else {
+    const heard = (e) => {
+      if (run !== playerRun) { window.removeEventListener('message', heard); return; }
+      if (e.source !== media.contentWindow || typeof e.data !== 'string') return;
+      try {
+        const d = JSON.parse(e.data);
+        if (d.event === 'onReady') {
+          media.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), 'https://www.youtube-nocookie.com');
+          setTimeout(giveUp, 1200);
+        }
+        if (d.event === 'onError') reveal();
+        const now = d.event === 'onStateChange' ? d.info : d.info && d.info.playerState;
+        if (typeof now === 'number') state = now;
+        if (state === 1) { window.removeEventListener('message', heard); reveal(); }
+      } catch (_) { /* not a player message */ }
+    };
+    window.addEventListener('message', heard);
+    media.addEventListener('load', () => {
+      if (v.youtube_id && media.contentWindow) {
+        media.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), 'https://www.youtube-nocookie.com');
+      }
+      setTimeout(giveUp, 2000);
+    }, { once: true });
+  }
+  setTimeout(giveUp, 4000);
+
+  if (card && playerStill && !calmMotion()) {
+    modal.classList.add('flying');
+    card.classList.add('lifted');
+    flyStill(card.getBoundingClientRect(), stage.getBoundingClientRect(), 620, () => modal.classList.remove('flying'));
+  }
 }
 
-function closeModal() {
-  document.getElementById('video-modal').classList.remove('open');
-  document.getElementById('modal-video').innerHTML = '';
+// Close button, backdrop and Escape step back through history, so Back and Close agree
+function closePlayer() {
+  if (!playerOpen) return;
+  if (history.state && history.state.player) history.back();
+  else shutPlayer();
+}
+
+function shutPlayer() {
+  playerOpen = false;
+  playerRun++;
+  const modal = document.getElementById('video-modal');
+  const stage = document.getElementById('modal-video');
+  const card = playerCard;
+  const from = (flight || stage).getBoundingClientRect();
+  if (flight) { flight.remove(); flight = null; }
+  stage.innerHTML = '';                                // stops the film
+  modal.classList.remove('open', 'flying');
   document.body.classList.remove('modal-open');
   document.body.style.overflow = '';
+  playerCard = null;
+  if (!card) return;
+
+  const to = card.getBoundingClientRect();
+  const onScreen = card.isConnected && to.width && to.bottom > 0 && to.top < innerHeight;
+  if (onScreen && playerStill && !calmMotion()) {
+    flyStill(from, to, 480, () => {});
+    setTimeout(() => card.classList.remove('lifted'), 470);
+  } else card.classList.remove('lifted');
+  if (card.isConnected) card.focus({ preventScroll: true });
 }
 
 // ---- TICKER ----
@@ -1218,10 +1410,12 @@ function initCreek() {
     if (draw) ctx.clearRect(0, 0, w, h);
     ctx.lineWidth = 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
+    const page = document.body.classList;
+    const wispy = !page.contains('about-mode');            // About has its own texture: only the story thread there
     for (let k = 0; k < wisps.length; k++) {
       const s = wisps[k];
       advance(s, t, 1 + surge * 1.5);
-      if (draw) paint(s, rgb, 0.13 + surge * 0.12);
+      if (draw && wispy) paint(s, rgb, 0.13 + surge * 0.12);
       if (s.age >= s.life || s.x > w + 40) wisps[k] = spawn(false);
     }
 
@@ -1233,7 +1427,13 @@ function initCreek() {
 
     // The story thread
     if (!draw) return;
-    if (!story && t > nextStory && !document.body.classList.contains('sink-mode')) spawnStory();
+    if (!page.contains('home-mode') && !page.contains('about-mode')) {   // it only visits these two pages
+      story = null;
+      if (tag) { tag.style.opacity = 0; tag.classList.remove('live'); }
+      nextStory = Math.max(nextStory, t + 8);
+      return;
+    }
+    if (!story && t > nextStory) spawnStory();
     if (story) {
       advance(story, t, story.hover ? 0.25 : 1);
       ctx.lineWidth = story.hover ? 1.5 : 1.2;
@@ -1291,7 +1491,7 @@ function initWithhold() {
   };
   ['pointermove', 'pointerdown', 'scroll', 'keydown', 'wheel', 'touchstart'].forEach((ev) =>
     window.addEventListener(ev, hide, { passive: true }));
-  window.addEventListener('hashchange', () => setTimeout(hide, 50));
+  window.addEventListener('pagechange', () => setTimeout(hide, 50));
   setTimeout(hide, 50);
 }
 

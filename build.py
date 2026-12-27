@@ -6,6 +6,9 @@ build.py — G.G. Cooper Portfolio Builder
 Run this any time you add, remove, or reorder content.
 It reads your content/ folder and regenerates data.json.
 
+To look at the site on this computer before publishing:
+  python3 preview.py
+
 After running:
   git add -A && git commit -m "Update content" && git push
 
@@ -55,9 +58,12 @@ ABOUT.TXT FORMAT
   vimeo: https://vimeo.com/yourprofile
 """
 
+import html
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -69,6 +75,30 @@ THUMBS_OUT   = Path("thumbs")
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 VIDEO_EXTS = (".mp4", ".webm", ".m4v")
+SITE         = "https://ggcooper.com"
+
+
+def slim_jpg(src: Path, dst: Path) -> bool:
+    """Save a large image as a much lighter JPG for the web (max 2000px wide).
+    Uses Pillow if it's installed, otherwise the Mac's built-in sips."""
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return True
+    try:
+        from PIL import Image
+        im = Image.open(src).convert("RGB")
+        im.thumbnail((2000, 2000))
+        im.save(dst, "JPEG", quality=84, optimize=True, progressive=True)
+        return True
+    except ImportError:
+        pass
+    except OSError as e:
+        print(f"  ⚠  Could not slim {src.name}: {e}")
+        return False
+    if not shutil.which("sips"):
+        return False
+    r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "82",
+                        str(src), "--out", str(dst)], capture_output=True)
+    return r.returncode == 0 and dst.exists()
 
 
 def copy_custom_thumbnails() -> None:
@@ -88,6 +118,11 @@ def copy_custom_thumbnails() -> None:
         for img in sorted(set(images)):
             THUMBS_OUT.mkdir(exist_ok=True)
             dst = THUMBS_OUT / img.name
+            # PNG stills are far heavier than they need to be: serve a slim JPG instead.
+            # (The Sinkhole logo stays a PNG because it's transparent.)
+            if img.suffix.lower() == ".png" and folder.name != "Sinkhole":
+                if slim_jpg(img, dst.with_suffix(".jpg")):
+                    continue
             # Skip unchanged files (same size) — avoids rewriting synced files
             if dst.exists() and dst.stat().st_size == img.stat().st_size:
                 continue
@@ -139,6 +174,13 @@ def parse_txt(filepath: Path) -> dict:
     return result
 
 
+def web_thumb(path: str) -> str:
+    """thumbs/x.png → thumbs/x.jpg when a slim version exists."""
+    if path.lower().endswith(".png") and Path(path).with_suffix(".jpg").exists():
+        return Path(path).with_suffix(".jpg").as_posix()
+    return path
+
+
 def filename_to_title(stem: str) -> str:
     """'01_my-project-name' → 'My Project Name'"""
     parts = stem.split("_", 1)
@@ -173,6 +215,7 @@ def process_video_folder(folder: Path, label: str) -> list:
             data["title"] = filename_to_title(f.stem)
         if not data.get("thumbnail"):
             data["thumbnail"] = get_thumbnail(data)
+        data["thumbnail"] = web_thumb(data["thumbnail"])
         entries.append(data)
         vid_id = data.get("youtube_id") or data.get("vimeo_id") or "—"
         print(f"  ✓  {data['title']}  (id: {vid_id})")
@@ -242,7 +285,7 @@ def parse_year_lines(text: str) -> list:
                 t["vertical"] = True      # a tall (9:16) video
             thumbs = [x for x in extra if x.lower() != "vertical"]
             if thumbs:
-                t["thumbnail"] = thumbs[0]
+                t["thumbnail"] = web_thumb(thumbs[0])
             items.append(t)
             print(f"  ✓  {t['year']}  (file: {t['video']})")
             continue
@@ -250,7 +293,7 @@ def parse_year_lines(text: str) -> list:
         if "/shorts/" in parts[1]:
             t["vertical"] = True          # a YouTube Short: plays in a tall frame
         if len(parts) > 2:
-            t["thumbnail"] = parts[2]
+            t["thumbnail"] = web_thumb(parts[2])
         items.append(t)
         print(f"  ✓  {t['year']}  (id: {t['youtube_id']})")
     if not items:
@@ -297,6 +340,69 @@ def collect_flip_frames(items: list) -> None:
 
 def process_spring(spring_file: Path) -> dict:
     return process_yearly(spring_file, "trailers")
+
+
+# ---- PAGES ----
+# Each page gets its own address and link preview (iMessage, Instagram, Slack…).
+# The files are copies of index.html with a different title, description and image,
+# so edit index.html, never these. Addresses must match SLUGS in script.js.
+
+def preview_image(entry: dict) -> str:
+    thumb = entry.get("thumbnail", "")
+    if thumb and "img.youtube.com" not in thumb:
+        return f"{SITE}/{thumb}"
+    if entry.get("youtube_id"):
+        return f"https://img.youtube.com/vi/{entry['youtube_id']}/maxresdefault.jpg"
+    return ""
+
+
+def write_pages(data: dict) -> None:
+    flat = lambda t: " ".join(str(t or "").split())
+    pages = {}
+    for key in ("narrative", "commercial", "documentary"):
+        first = (data.get(key) or [{}])[0]
+        pages[key] = (f"{key.title()} — G.G. Cooper", f"{key.title()} work by G.G. Cooper.", preview_image(first))
+    about = data.get("about", {})
+    pages["about"] = ("About — G.G. Cooper", flat(about.get("bio", "").split("\n\n")[0]), "")
+    sk = data.get("sinkhole", {})
+    if sk.get("published", "").lower() == "yes":
+        pages["sinkhole"] = ("Sinkhole — G.G. Cooper", flat(sk.get("logline")), f"{SITE}/assets/share-sinkhole.jpg")
+    cr = data.get("creeker", {})
+    if cr:
+        pages["creeker-day"] = ("Creeker Day — G.G. Cooper", flat(cr.get("intro", "").split("\n\n")[0]) + ".",
+                                f"{SITE}/assets/share-creeker-day.jpg")
+    sp = data.get("spring", {})
+    if sp:
+        pages["2047"] = (sp.get("title", "One Afternoon in Summer"),
+                         f"Coming in {sp.get('release', '2047')}. " + flat(sp.get("intro", "").split("\n")[0]),
+                         f"{SITE}/assets/share-2047.jpg")
+    for key, spot in data.get("spotlights", {}).items():
+        about_it = ", ".join(x for x in (spot.get("category", "").capitalize(), spot.get("year", "")) if x)
+        pages[key] = (f"{spot.get('title', '')} — G.G. Cooper", about_it, preview_image(spot))
+
+    shell = Path("index.html").read_text(encoding="utf-8")
+
+    def meta(page: str, name: str, value: str) -> str:
+        value = html.escape(value, quote=True)
+        page, n = re.subn(rf'(<meta (?:name|property)="{re.escape(name)}" content=")[^"]*(")',
+                          lambda m: m.group(1) + value + m.group(2), page)
+        if not n:
+            print(f"  ⚠  index.html has no {name} tag")
+        return page
+
+    for slug, (title, desc, image) in pages.items():
+        page = re.sub(r"<title>.*?</title>", lambda _: f"<title>{html.escape(title)}</title>", shell)
+        for name, value in (("description", desc), ("og:title", title), ("og:description", desc),
+                            ("og:url", f"{SITE}/{slug}"), ("twitter:title", title)):
+            page = meta(page, name, value)
+        if image:
+            page = meta(meta(page, "og:image", image), "twitter:image", image)
+            # The size differs from page to page; apps work it out for themselves
+            page = re.sub(r'  <meta property="og:image:(?:width|height)"[^>]*>\n', "", page)
+        out = Path(f"{slug}.html")
+        if not out.exists() or out.read_text(encoding="utf-8") != page:
+            out.write_text(page, encoding="utf-8")
+        print(f"  ✓  {SITE}/{slug}")
 
 
 # ---- MAIN ----
@@ -362,7 +468,9 @@ def main():
     spot_dir = CONTENT_DIR / "Spotlight"
     if spot_dir.exists():
         for f in sorted(spot_dir.glob("*.txt")):
-            output["spotlights"][f.stem.lower()] = parse_txt(f)
+            spot = parse_txt(f)
+            spot["thumbnail"] = web_thumb(spot.get("thumbnail", ""))
+            output["spotlights"][f.stem.lower()] = spot
             print(f"  ✓  #{f.stem.lower()}: {output['spotlights'][f.stem.lower()].get('title', '')}")
 
     print("\nCreeker Day:")
@@ -382,6 +490,9 @@ def main():
     else:
         print("  ⚠  Could not replace data.json (file locked) — run build again")
         sys.exit(1)
+
+    print("\nPages:")
+    write_pages(output)
 
     print()
     print("=" * 54)

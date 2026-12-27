@@ -248,7 +248,9 @@ body.modal-open #creek { opacity: 0; }
   .video-grid:not(#creeker-grid):has(.video-card:hover) .video-thumb {
     filter: saturate(0.8) sepia(0.07) brightness(0.45);
   }
-  .video-grid .video-card:hover .video-thumb {
+  /* (the :not() here gives this rule the same weight as the one above, so it wins) */
+  .video-grid:not(#creeker-grid) .video-card:hover .video-thumb,
+  #creeker-grid .video-card:hover .video-thumb {
     filter: saturate(1) sepia(0) brightness(1);
     transition-duration: 0.7s;
   }
@@ -632,8 +634,6 @@ body.about-mode {
   --surface: #171815;
   --rule:    rgba(236, 234, 220, 0.09);
 }
-body.about-mode #creek,
-body.about-mode .story-thread { opacity: 0; pointer-events: none; }
 
 #exposure {
   position: fixed;
@@ -833,6 +833,32 @@ body.about-mode #exposure { opacity: 1; }
   display: block;
 }
 
+/* The still that grows out of the page into the player, and back again */
+.player-flight {
+  position: fixed;
+  z-index: 410;
+  object-fit: cover;
+  pointer-events: none;
+}
+.modal-video { position: relative; background: #000; }
+/* Not quite 0: some browsers won't start a film they consider invisible */
+.modal.flying .modal-video { opacity: 0.01; }
+.player-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;                    /* the player's own controls stay clickable */
+  transition: opacity 0.6s ease;
+}
+.player-still.gone { opacity: 0; }
+.video-card.lifted .video-thumb,
+.video-card.lifted .flip-frame,
+.video-card.lifted .video-play { visibility: hidden; }
+.modal-close:focus { outline: none; }
+.modal-close:focus-visible { outline: 1px solid var(--text-dim); outline-offset: 4px; }
+
 /* ---- TICKER EASTER EGG ---- */
 
 .ticker-set a.ticker-egg {
@@ -956,7 +982,6 @@ body.spring-mode .video-card { background: var(--surface); }
 /* A hole in the grid: wide, near-black, rings swelling out of the dark. */
 
 .sk-portal {
-  grid-column: 1 / -1;
   position: relative;
   display: block;
   aspect-ratio: 2.39 / 1;
@@ -1148,8 +1173,8 @@ body, .nav, .ticker-wrap { transition: background-color 1.2s ease, color 1.2s ea
 .story-thread.live { pointer-events: auto; cursor: pointer; }
 .story-thread:hover { color: #f1e4c4; }
 
-body.spring-mode .story-thread,
-body.sink-mode .story-thread { display: none; }
+/* Only on the homepage and About */
+body:not(.home-mode):not(.about-mode) .story-thread { display: none; }
 
 /* Weaving into Creeker Day */
 body.weaving #main { opacity: 0; transition: opacity 1.2s ease; }
@@ -1368,6 +1393,48 @@ body.weaving #main { opacity: 0; transition: opacity 1.2s ease; }
 .work-section.arriving .cat-switch,
 .work-section.arriving .video-grid { opacity: 0; transform: translateY(10px); transition: none; }
 
+/* The way in from the homepage: the rings open past you and the films appear through them */
+.rings-ghost {
+  position: fixed;
+  z-index: 2;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+@property --iris { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.video-grid.iris {
+  -webkit-mask-image: radial-gradient(circle at var(--iris-x) var(--iris-y), #000 calc(var(--iris) * 0.6), transparent var(--iris));
+          mask-image: radial-gradient(circle at var(--iris-x) var(--iris-y), #000 calc(var(--iris) * 0.6), transparent var(--iris));
+  animation: iris-open 0.85s cubic-bezier(0.5, 0, 0.4, 1) both;
+}
+@keyframes iris-open { from { --iris: 0px; } to { --iris: 260vmax; } }
+
+/* Each category has its own cut: films at changing widths, left and right.
+   The widths are listed in CUTS in script.js. */
+@media (min-width: 721px) {
+  .video-grid.cut {
+    grid-template-columns: repeat(12, 1fr);
+    column-gap: 1.25rem;
+    row-gap: clamp(2.5rem, 5.5vw, 5rem);
+    align-items: end;
+  }
+  .cut-l5  { grid-column: 1 / span 5; }
+  .cut-l7  { grid-column: 1 / span 7; }
+  .cut-l8  { grid-column: 1 / span 8; }
+  .cut-l9  { grid-column: 1 / span 9; }
+  .cut-l10 { grid-column: 1 / span 10; }
+  .cut-l12 { grid-column: 1 / -1; }
+  .cut-r5  { grid-column: 8 / -1; }
+  .cut-r7  { grid-column: 6 / -1; }
+  .cut-r8  { grid-column: 5 / -1; }
+  .cut-r9  { grid-column: 4 / -1; }
+  .cut-r10 { grid-column: 3 / -1; }
+}
+
+/* A quiet way to get in touch, at the end of the work */
+.work-foot { margin-top: clamp(4rem, 8vw, 7rem); font-size: 0.95rem; }
+.work-foot a { color: var(--text-dim); text-decoration: none; transition: color 0.4s ease; }
+.work-foot a:hover, .work-foot a:focus-visible { color: var(--text); }
+
 .cat-switch { display: flex; gap: 1.6rem; }
 
 .cat-switch a {
@@ -1382,7 +1449,6 @@ body.weaving #main { opacity: 0; transition: opacity 1.2s ease; }
 
 /* Sinkhole in the Narrative grid: one frame among the others, not a banner */
 .sk-portal.sk-tile {
-  grid-column: auto;
   aspect-ratio: 16 / 9;
   margin: 0;
 }
@@ -1397,8 +1463,7 @@ body.spotlight-mode {
   --surface: #171815;
   --rule:    rgba(236, 234, 220, 0.09);
 }
-body.spotlight-mode #creek,
-body.spotlight-mode .story-thread { opacity: 0; pointer-events: none; }
+body.spotlight-mode #creek { opacity: 0; }
 
 .spotlight-section { max-width: 1180px; padding-top: 4rem; }
 
