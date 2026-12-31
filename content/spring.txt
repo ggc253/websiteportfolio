@@ -17,3 +17,4 @@ trailers:
   2023 — https://youtu.be/NwP_0mT5N1A
   2024 — https://www.youtube.com/shorts/g3g08-98Wbs
   2025 — media/summer-2025.mp4 — thumbs/summer-2025.jpg — vertical
+  2026 — media/summer-2026.mp4 — thumbs/summer-2026.jpg
